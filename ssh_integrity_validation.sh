@@ -41,8 +41,9 @@ NC='\033[0m'
 #-------------------------------------------------------------------------------
 declare -a SERVERS=()
 declare -a LOG_PATTERNS=()
-declare LOG_DIR="/var/log"
+declare LOG_DIR=""
 declare SHM_TIME_FRAME_HOURS=24
+LOCAL_HOSTNAME="$(hostname)"   # cached once — avoids a fork per server iteration
 
 #-------------------------------------------------------------------------------
 # Helper Functions
@@ -59,13 +60,10 @@ show_help() {
     exit 0
 }
 
-# Check if host is local (avoid repeated code)
+# Check if host is local
 is_local_host() {
     local host="$1"
-    local hostname
-    hostname="$(hostname)"
-    
-    [[ "$host" == "localhost" || "$host" == "127.0.0.1" || "$host" == "$hostname" ]]
+    [[ "$host" == "localhost" || "$host" == "127.0.0.1" || "$host" == "$LOCAL_HOSTNAME" ]]
 }
 
 #-------------------------------------------------------------------------------
@@ -100,21 +98,17 @@ load_config() {
         source "$LOG_CONF_FILE"
     else
         log_warning "Log config not found, using defaults"
-        LOG_DIR="/var/log"
         LOG_PATTERNS=("access\.log" "error\.log" "application\.log")
         SHM_TIME_FRAME_HOURS=24
     fi
-    
-    # Convert LOG_PATTERNS to array if string
-    if [[ -n "${LOG_PATTERNS:-}" ]]; then
-        if [[ "${LOG_PATTERNS}" =~ ^\(.+\)$ ]]; then
-            # It's already an array-like string, eval it
-            eval "LOG_PATTERNS=(${LOG_PATTERNS})"
-        elif [[ ! "${LOG_PATTERNS}" =~ ^\[ ]]; then
-            # It's a space-separated string, convert to array
-            LOG_PATTERNS=($LOG_PATTERNS)
-        fi
-    else
+    # Fallback log dir in case logpattern.conf omits it
+    LOG_DIR="${LOG_DIR:-/var/log}"
+
+    # Convert LOG_PATTERNS from space-separated string to array (safe — no eval)
+    if [[ -n "${LOG_PATTERNS:-}" ]] && [[ ! "$(declare -p LOG_PATTERNS 2>/dev/null)" =~ 'declare -a' ]]; then
+        read -ra LOG_PATTERNS <<< "${LOG_PATTERNS}"
+    fi
+    if [[ ${#LOG_PATTERNS[@]} -eq 0 ]]; then
         LOG_PATTERNS=("access\.log" "error\.log" "application\.log")
     fi
     
@@ -386,7 +380,7 @@ main() {
         if get_active_shm "$server" "$active_file" && \
            extract_shm_from_logs "$server" "$log_file"; then
             analyze_shm "$server" "$active_file" "$log_file" "$report_file"
-            ((reports_collected++)) || true
+            reports_collected=$(( reports_collected + 1 ))
             log_success "Completed: $server"
         else
             log_error "Failed to collect data from: $server"
@@ -415,11 +409,15 @@ main() {
         
         echo ""
         echo "Individual Reports:"
-        ls -la "${OUTPUT_DIR}"/*_report.txt 2>/dev/null | awk '{print "  " $9 " (" $5 " bytes)"}'
-        
+        for f in "${OUTPUT_DIR}"/*_report.txt; do
+            [[ -f "$f" ]] && printf '  %s (%s bytes)\n' "$f" "$(stat -c%s "$f")"
+        done
+
         echo ""
         echo "Raw Data Files:"
-        ls -la "${OUTPUT_DIR}"/*_{active_shm,log_shm}.txt 2>/dev/null | awk '{print "  " $9 " (" $5 " bytes)"}'
+        for f in "${OUTPUT_DIR}"/*_active_shm.txt "${OUTPUT_DIR}"/*_log_shm.txt; do
+            [[ -f "$f" ]] && printf '  %s (%s bytes)\n' "$f" "$(stat -c%s "$f")"
+        done
         
         echo ""
         echo "==============================================================================="
