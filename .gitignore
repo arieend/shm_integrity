@@ -1,0 +1,16 @@
+# Reports
+reports/
+*.txt
+
+# Mock test data
+mock_test_data/
+
+# Bash history
+.bash_history
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
